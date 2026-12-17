@@ -319,17 +319,19 @@ Uint8 mem68k_fetch_video_byte(Uint32 addr) {
     if (!(addr&0x1))
         return mem68k_fetch_video_word(addr)>>8;
     else {
-        Uint32 lpc=cpu_68k_getpc()+2;
+        /* nothing answers at the odd byte: what the 68000 gets is the last
+         * word the bus carried, the one at the PC (the next opcode) */
+        Uint32 lpc=cpu_68k_getpc();
         switch((lpc&0xF00000)>>20) {
         case 0x0:
-            return READ_WORD(&memory.rom.cpu_m68k.p+(lpc&0xFFFFF));
+            return READ_WORD_ROM(memory.rom.cpu_m68k.p+(lpc&0xFFFFF));
             break;
         case 0x2:
-            return READ_WORD(&memory.rom.cpu_m68k.p+bankaddress+(lpc&0xFFFFF));
+            return READ_WORD_ROM(memory.rom.cpu_m68k.p+bankaddress+(lpc&0xFFFFF));
             break;
         case 0xC:
             if (lpc<=0xc1FFff)
-                return READ_WORD(&memory.rom.bios_m68k.p+(lpc&0xFFFFF));
+                return READ_WORD_ROM(memory.rom.bios_m68k.p+(lpc&0xFFFFF));
             break;
         }
     }
