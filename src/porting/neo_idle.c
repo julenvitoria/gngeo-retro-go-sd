@@ -71,7 +71,13 @@ unsigned int neo_idle_bug;
 unsigned int neo_idle_arms, neo_idle_rejects;
 unsigned int neo_idle_log;
 
+#ifdef CPU68K
+#include "cpu68k.h"
+#define OP_CYCLES(op) cpu68k_op_cycles(op)
+#else
 extern unsigned char *m68ki_cycles;          /* Musashi's per-opcode cycles */
+#define OP_CYCLES(op) m68ki_cycles[op]
+#endif
 static unsigned int rej[8], rej_n;
 static int host_off = -1;
 static unsigned int trace_fails;
@@ -413,6 +419,19 @@ static int exec(regs_t *r, const iop_t *o, int *taken)
     return 0;
 }
 
+/* the same flags? The Thumb-2 core leaves one value for set and one for
+ * clear, where exec() above leaves Musashi's raw ones: compare the bits the
+ * 68000 has (every one that cond() reads). */
+static int same_flags(const regs_t *a, const regs_t *b)
+{
+#ifdef CPU68K
+    return !((a->x ^ b->x) & 0x100) && !((a->n ^ b->n) & 0x80) && !a->z == !b->z &&
+           !((a->v ^ b->v) & 0x80) && !((a->c ^ b->c) & 0x100);
+#else
+    return a->x == b->x && a->n == b->n && a->z == b->z && a->v == b->v && a->c == b->c;
+#endif
+}
+
 static void load_regs(regs_t *r)
 {
     memcpy(r->r, m68k.dar, sizeof r->r);
@@ -505,7 +524,7 @@ static int decode(const regs_t *r, unsigned int pc, iop_t *o, unsigned int *len,
     if (!fetch16(pc, &op))
         return 0;
     o->pc = pc;
-    o->cyc = m68ki_cycles[op];
+    o->cyc = OP_CYCLES(op);
 
     if (op == 0x4e71) { o->k = K_NOP; *len = 2; return 1; }
     if (op == 0x4e75) { o->k = K_RTS; *len = 2; return 1; }
@@ -1355,8 +1374,8 @@ unsigned int neo_idle_run(unsigned int laps)
     r0 = r;
     if (!pass(&r))
         return 0;
-    int same = memcmp(r.r, r0.r, sizeof r.r) == 0 && r.x == r0.x && r.n == r0.n &&
-               r.z == r0.z && r.v == r0.v && r.c == r0.c && (!w_dog || memory.watchdog == 0);
+    int same = memcmp(r.r, r0.r, sizeof r.r) == 0 && same_flags(&r, &r0) &&
+               (!w_dog || memory.watchdog == 0);
     for (int i = 0; same && i < w_n; i++)
         if (map_of(w_a[i])->base[(w_a[i] ^ 1) & 0xffff] != w_v[i])
             same = 0;

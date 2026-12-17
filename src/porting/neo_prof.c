@@ -150,6 +150,8 @@ void neo_prof_frame_end(int was_drawn, int was_fw_skip, int was_vskip)
 #endif
         uint32_t m = neo_prof_acc[PROF_68K] > idle ? neo_prof_acc[PROF_68K] - idle : 0;
         uint32_t mi = neo_m68k_icount ? neo_m68k_icount : 1u, zi = neo_z80_icount ? neo_z80_icount : 1u;
+        /* (the Thumb-2 68000 core does not count its instructions: m68k= is
+         * its device cycles in the window then, 0 instructions) */
         printf("PROF/cpi: m68k=%lu.%lu (%lu instructions per frame) z80=%lu.%lu (%lu per frame) device cycles per instruction\n",
                (unsigned long)(m / mi), (unsigned long)((uint64_t)(m % mi) * 10u / mi),
                (unsigned long)(neo_m68k_icount / n),

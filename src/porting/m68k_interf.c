@@ -24,6 +24,9 @@
 #include "gngeo_platform.h"
 #include "neo_idle.h"
 #include "neo_pvc.h"
+#ifdef CPU68K
+#include "cpu68k.h"
+#endif
 
 #ifndef HOST_BUILD
 #include "gw_lcd.h"
@@ -32,7 +35,9 @@
 
 extern Uint32 bankaddress;
 extern void (**m68ki_instruction_jump_table)(void);
+#ifndef CPU68K
 extern unsigned char *m68ki_cycles;
+#endif
 
 static Uint32 cycles_used;
 static Uint32 frame_cycle_base;
@@ -253,6 +258,38 @@ static void map_direct_ram(int bank, unsigned char *base)
     m68k.memory_map[bank].write16 = NULL;
 }
 
+#ifdef CPU68K
+static uintptr_t (*cpu68k_maps)[256];      /* DTCM: read, write, fetch */
+
+/*
+ * The Thumb-2 core's page maps, from memory_map: a bank without handlers is
+ * plain memory. A handler is for data only in the first bank (the vector
+ * overlay) and in the cart window (SMA / PVC / mslugx protection reads): the
+ * instructions come straight from the program ROM. Elsewhere there is no
+ * code.
+ */
+static void cpu68k_pages(int first, int last)
+{
+    Uint8 *cpu = memory.rom.cpu_m68k.p;
+    int i;
+
+    for (i = first; i <= last; i++) {
+        const cpu_memory_map *m = &m68k.memory_map[i];
+        int direct = !m->read8 && !m->read16;
+        const unsigned char *code = NULL;
+
+        if (direct || i == 0)
+            code = m->base;
+        else if (cpu && i >= 0x20 && i <= 0x2f)
+            code = cpu + bankaddress + ((Uint32)(i - 0x20) << 16);
+        cpu68k_set_page(i, direct ? m->base : NULL, code, !m->write8 && !m->write16);
+    }
+    cpu68k_idle_update();
+}
+#else
+#define cpu68k_pages(first, last) ((void)0)
+#endif
+
 /*
  * $200000-$2FFFFF cart bank window. Normal games: remount base so fetches
  * are direct uint16 loads. SMA / scrambled bankswitch keeps read callbacks
@@ -321,7 +358,14 @@ void cpu_68k_bankswitch(Uint32 address)
 {
     bankaddress = address;
     remount_bank_window();
+    cpu68k_pages(0x20, 0x2f);
     m68k_fetch_invalidate();         /* the PC-fetch page cache (m68kcpu.h) */
+#ifdef CPU68K
+    /* Switched by code in the window itself: the assembly, whose PC is a host
+     * address, stops after this instruction and goes on in the new bank. */
+    if (((m68k.pc >> 20) & 0xf) == 2)
+        m68k.cycle_end = m68k.cycles;
+#endif
 }
 
 void cpu_68k_reset(void)
@@ -392,6 +436,9 @@ int neo_m68k_prepare_jump_table(void)
         return 0;
     }
     m68ki_instruction_jump_table = (void (**)(void))scratch;
+#ifdef CPU68K
+    cpu68k_init((const void **)scratch, cpu68k_maps);
+#endif
     printf("m68k: JT in RAM_EMU @ %p (%lu B, free left %u)\n",
            scratch, (unsigned long)jt_bytes, (unsigned)ram_get_free_size());
     return 1;
@@ -470,6 +517,7 @@ static void setup_memory_map(void)
         m68k.memory_map[i].write16 = neo_write16_pal;
     }
 
+    cpu68k_pages(0, 255);
     printf("m68k: map direct CPU/RAM/BIOS/bank + dedicated $3C/$40\n");
 }
 
@@ -502,6 +550,23 @@ static void neo_pchist_dump(void)
         neo_pchist[bi] = 0;
     }
 }
+
+/* NEO_OPHIST=FILE (host): how often each opcode ran, as "opcode count" lines
+ * written at exit: src/cpu68k/hot68k.py chooses the handlers for ITCM. */
+extern unsigned int *neo_ophist;
+
+static void neo_ophist_dump(void)
+{
+    FILE *f = fopen(getenv("NEO_OPHIST"), "w");
+    unsigned int i;
+
+    if (!f)
+        return;
+    for (i = 0; i < 0x10000; i++)
+        if (neo_ophist[i])
+            fprintf(f, "%04x %u\n", i, neo_ophist[i]);
+    fclose(f);
+}
 #endif
 
 void cpu_68k_init(void)
@@ -513,23 +578,41 @@ void cpu_68k_init(void)
         if (neo_pchist)
             atexit(neo_pchist_dump);
     }
+    if (getenv("NEO_OPHIST") && !neo_ophist) {
+        neo_ophist = calloc(0x10000, sizeof(*neo_ophist));
+        if (neo_ophist)
+            atexit(neo_ophist_dump);
+    }
 #endif
-    /* Hot 68k state in DTCM (~70 KiB): core + per-opcode cycle table. */
+    /* Hot 68k state in DTCM (~70 KiB): core + per-opcode cycle table (the
+     * Thumb-2 core charges its cycles in its code: page maps instead). */
     {
         static int hot_ready;
         if (!hot_ready) {
             neo_dtcm_ensure();
             m68k_core = dtc_calloc(1, sizeof(*m68k_core));
+#ifdef CPU68K
+            cpu68k_maps = dtc_malloc(3 * sizeof(*cpu68k_maps));
+            if (!neo_alloc_ok(m68k_core) || !neo_alloc_ok(cpu68k_maps)) {
+                printf("m68k: FATAL DTCM alloc (core=%p maps=%p)\n",
+                       (void *)m68k_core, (void *)cpu68k_maps);
+                return;
+            }
+            printf("m68k: Thumb-2 core, DTCM core=%p maps=%p free=%u\n",
+                   (void *)m68k_core, (void *)cpu68k_maps,
+                   (unsigned)dtc_get_free_size());
+#else
             m68ki_cycles = dtc_malloc(0x10000);
             if (!neo_alloc_ok(m68k_core) || !neo_alloc_ok(m68ki_cycles)) {
                 printf("m68k: FATAL DTCM alloc (core=%p cycles=%p)\n",
                        (void *)m68k_core, (void *)m68ki_cycles);
                 return;
             }
-            hot_ready = 1;
             printf("m68k: DTCM core=%p cycles=%p free=%u\n",
                    (void *)m68k_core, (void *)m68ki_cycles,
                    (unsigned)dtc_get_free_size());
+#endif
+            hot_ready = 1;
         }
     }
 #ifndef HOST_BUILD

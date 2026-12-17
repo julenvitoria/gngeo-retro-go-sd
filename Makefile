@@ -17,6 +17,30 @@ CORE_LDSCRIPT := ld/neogeo_core.ld
 GNGEO := src/gngeo
 PORT  := src/porting
 
+# The 68000: the Thumb-2 core (src/cpu68k), with Musashi for the opcodes it
+# does not run itself; make CPU68K=0 for Musashi alone (make clean between the
+# two). The PC build (make host) is always Musashi; both run a game the same
+# way to the cycle (the same REC/ lines).
+CPU68K ?= 1
+ifneq ($(filter host host_clean decrypt-zip,$(MAKECMDGOALS)),)
+override CPU68K := 0
+endif
+ifeq ($(CPU68K),1)
+CPU68K_DIR := src/cpu68k
+CPU68K_GEN_DIR := build/cpu68k
+CPU68K_SOURCES := $(CPU68K_DIR)/cpu68k.c $(CPU68K_GEN_DIR)/cpu68k_table.c
+CORE_ASM_SOURCES := $(CPU68K_GEN_DIR)/cpu68k_gen.S
+CORE_ASFLAGS := -I$(CPU68K_GEN_DIR)
+# The handlers are generated when this file is read (a second or so).
+ifeq ($(filter clean docker docker_pull docker_shell print-%,$(MAKECMDGOALS)),)
+CPU68K_CC := $(if $(GCC_PATH),$(GCC_PATH)/)arm-none-eabi-gcc
+CPU68K_GEN := $(shell $(CPU68K_DIR)/generate.sh $(CPU68K_GEN_DIR) $(GNGEO)/m68k $(CPU68K_CC))
+ifneq ($(CPU68K_GEN),ok)
+$(error cpu68k: generating the 68000 core failed (it needs python3 and arm-none-eabi-gcc): $(CPU68K_GEN))
+endif
+endif
+endif
+
 CORE_C_SOURCES := \
 $(PORT)/gngeo_platform.c \
 $(PORT)/neo_mem.c \
@@ -40,6 +64,7 @@ $(PORT)/gnutil_stub.c \
 $(PORT)/lib_stubs.c \
 $(PORT)/m68k_interf.c \
 $(GNGEO)/m68k/m68kcpu.c \
+$(CPU68K_SOURCES) \
 $(GNGEO)/emu.c \
 $(GNGEO)/video.c \
 $(GNGEO)/memory.c \
@@ -64,6 +89,7 @@ CORE_C_INCLUDES := \
 -I$(GNGEO)/m68k \
 -I$(GNGEO)/mamez80 \
 -I$(GNGEO)/ym2610 \
+$(if $(CPU68K_SOURCES),-I$(CPU68K_DIR) -I$(CPU68K_GEN_DIR)) \
 -Isrc
 
 # Program ROMs in .gno / UniBIOS dumps are LE word order — Musashi fetch
@@ -74,6 +100,14 @@ CORE_C_DEFS := \
 -DUSE_MUSASHI68K \
 -DBUILD_TABLES \
 -DTABLES_FULL
+ifeq ($(CPU68K),1)
+# m68k_core is a pointer to Musashi's state; a bus handler may read the 68000's
+# PC (SLOW_PC); some banks have no memory to fetch from (NOFETCH); the end of
+# the frame's cycles is checked after every instruction, as Musashi does, and
+# not only at taken branches and jumps (CHECK_ALL).
+CORE_C_DEFS += -DCPU68K -DCPU68K_STATE_PTR=m68k_core -DCPU68K_IDLE_HOOK \
+-DCPU68K_SLOW_PC -DCPU68K_NOFETCH -DCPU68K_CHECK_ALL=1
+endif
 
 # Profiling / audio A/B (same ym2610.c on device and `make host`):
 #   make CORE_C_DEFS+=-DNEO_DISABLE_YM2610=1   → silence YM synth
@@ -94,21 +128,22 @@ BUILD_DIR ?= build/$(PROJECT_KIND)
 # PROF=1: the device profiler (src/porting/neo_prof.c): PROF/ lines every
 # 120 frames in the log. The objects do not depend on the defines and
 # BUILD_DIR must stay build/core (the linker script's paths), so a switch
-# of PROF needs a clean build/core first: the stamp below stops the build
-# if it was built the other way.
+# of PROF or CPU68K needs a clean build/core first: the stamp below stops the
+# build if it was built the other way.
 PROF ?= 0
 ifeq ($(PROF),1)
 CORE_C_DEFS += -DNEO_PROF
 endif
 NEO_PROF_STAMP := $(BUILD_DIR)/.neo_prof
 ifeq ($(filter clean host decrypt-zip docker docker_pull docker_shell,$(MAKECMDGOALS)),)
+NEO_PROF_NOW := $(PROF)-$(CPU68K)
 NEO_PROF_PREV := $(shell cat $(NEO_PROF_STAMP) 2>/dev/null)
 ifneq ($(NEO_PROF_PREV),)
-ifneq ($(NEO_PROF_PREV),$(PROF))
-$(error $(BUILD_DIR) was built with PROF=$(NEO_PROF_PREV): make clean first, then PROF=$(PROF))
+ifneq ($(NEO_PROF_PREV),$(NEO_PROF_NOW))
+$(error $(BUILD_DIR) was built with PROF-CPU68K = $(NEO_PROF_PREV), not $(NEO_PROF_NOW): make clean first)
 endif
 endif
-$(shell mkdir -p $(BUILD_DIR) && echo $(PROF) > $(NEO_PROF_STAMP))
+$(shell mkdir -p $(BUILD_DIR) && echo $(NEO_PROF_NOW) > $(NEO_PROF_STAMP))
 endif
 
 ifeq ($(PROJECT_KIND),core)
@@ -201,7 +236,8 @@ DOCKER_RUN := docker run --rm $(DOCKER_TTY_FLAG) \
 
 docker:
 	$(V)$(ECHO) "[ DOCKER ]" $(DOCKER_IMAGE) "PROJECT_KIND=$(PROJECT_KIND)"
-	$(V)$(DOCKER_RUN) make --no-print-directory -j$$(nproc) PROJECT_KIND=$(PROJECT_KIND) PROF=$(PROF)
+	$(V)$(DOCKER_RUN) make --no-print-directory -j$$(nproc) PROJECT_KIND=$(PROJECT_KIND) PROF=$(PROF) \
+		CPU68K=$(CPU68K)
 
 docker_pull:
 	$(V)$(ECHO) "[ PULL ]" $(DOCKER_IMAGE)

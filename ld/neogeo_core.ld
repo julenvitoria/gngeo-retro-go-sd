@@ -1,8 +1,9 @@
 /*
  * Neo Geo (GnGeo) core — RAM_EMU + ITCM hot + flash cold sidecar.
  *
- * ITCM (.text only, 64 KiB): soft LSPC (video.o) + MAME Z80 + YM2610 hot path.
- * Musashi handlers stay in RAM_EMU.
+ * ITCM (.text only, 64 KiB): soft LSPC (video.o) + MAME Z80 + YM2610 hot path
+ * + the Thumb-2 68000's hottest handlers. Musashi's, and the others of the
+ * Thumb-2 core, stay in RAM_EMU.
  *
  * Cold code/rodata (init, savestate, gno/ZIP loader, crypt, large tables)
  * is linked at sentinel VMA 0xCAFE0000 and shipped as /cores/gngeo.ro. At
@@ -92,6 +93,8 @@ SECTIONS
       build/core/conf_stub.o
       build/core/gnutil_stub.o
       build/core/neo_idle.o
+      *cpu68k_gen.o
+      *cpu68k_table.o
     ) *(.rodata*)
 
     *(.glue_7)
@@ -131,6 +134,9 @@ SECTIONS
     build/core/video.o(.text*)
     build/core/z80.o(.text*)
     build/core/ym2610.o(.text*)
+    /* the Thumb-2 68000's dispatch and its hottest handlers (src/cpu68k:
+     * hot68k.txt says which); the others are in RAM (.text.cpu68k) */
+    *(.cpu68k_itcm*)
     . = ALIGN(4);
     __CORE_ITCM_CODE_END__ = .;
   } >ITCM AT>RAM_EMU :itcm
@@ -163,6 +169,10 @@ SECTIONS
     build/core/gnutil_stub.o(.text* .rodata*)
     /* the idle-loop analysis: once per 68000 slice (neo_idle.c) */
     build/core/neo_idle.o(.text* .rodata*)
+    /* the Thumb-2 68000's lists of handlers, read once to fill the jump table
+     * (wildcards: these files do not exist with CPU68K=0) */
+    *cpu68k_gen.o(.rodata*)
+    *cpu68k_table.o(.rodata*)
     /* Explicit .neo_flash pieces from hot objects (e.g. ym2610_mkstate). */
     build/core/ym2610.o(.neo_flash .neo_flash.*)
     build/core/m68kcpu.o(.neo_flash .neo_flash.*)

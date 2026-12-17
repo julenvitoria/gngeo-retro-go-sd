@@ -14,7 +14,8 @@ GPL-licensed Neo Geo AES/MVS emulator core for
 | Video | Soft LSPC → RGB565 320×224 centered on 320×240 |
 
 Based on [GnGeo](https://github.com/pepone42/gngeo) with a Musashi/gwenesis
-68000 core. Early unencrypted titles are the validation target.
+68000 core and, on the device, a Thumb-2 one on top of it
+([below](#the-68000)). Early unencrypted titles are the validation target.
 
 ## Build
 
@@ -22,6 +23,7 @@ Based on [GnGeo](https://github.com/pepone42/gngeo) with a Musashi/gwenesis
 make            # → gngeo.bin + gngeo.ro (device)
 make docker
 make host       # → gngeo_host (desktop SDL2)
+make CPU68K=0   # the device build with Musashi's 68000 alone (make clean first)
 ```
 
 Copy **both** `gngeo.bin` and `gngeo.ro` to `/cores/` on the SD. The `.ro`
@@ -105,12 +107,29 @@ python3 tools/make_gno_xip.py maglord.gno -o maglord.gno
 
 Controls: D-pad, A/B/X/Y = A/B/C/D, Start = start, Select = coin.
 
+## The 68000
+
+The device build runs the 68000 with a Thumb-2 core (`src/cpu68k`, from
+[cpu68k-thumb2](https://github.com/julenvitoria/cpu68k-thumb2)): `gen68k.py`
+writes the handlers, in assembly, when you run `make`. It works on Musashi's
+state and memory map, and Musashi still runs the opcodes it does not cover
+(DIV, BCD, status register, exceptions). Savestates are the same.
+
+It charges Musashi's cycles and stops where Musashi stops, so a recording
+gives the same `REC/hash` and `REC/pic` lines with both, on the device and on
+the PC (`make host` is always Musashi).
+
+The handlers that games run most are in ITCM: `src/cpu68k/hot68k.txt`, made by
+`hot68k.py` from what they run (`NEO_OPHIST=FILE` in the PC build counts it).
+The rest, and the jump table, are in RAM.
+
 ## Layout
 
 ```text
 Makefile                 CORE_NAME=gngeo pack metadata
 src/main_neogeo.c        Retro-Go frame loop
 src/porting/             SDL stubs, gno XIP loader, Musashi glue
+src/cpu68k/              Thumb-2 68000: its generator and the C side
 src/gngeo/               Vendored GnGeo + m68k + mamez80 + ym2610
 tools/make_gno_xip.py         Dump → XIP .gno (+ optional BIOS inject)
 tools/decrypt_neogeo_zip      Encrypted MAME zip → plain zip (mslug5)

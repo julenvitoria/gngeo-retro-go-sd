@@ -11,7 +11,7 @@ extern int vdp_68k_irq_ack(int int_level);
 /* ================================ INCLUDES ============================== */
 /* ======================================================================== */
 
-#ifndef BUILD_TABLES
+#if !defined(BUILD_TABLES) && !defined(CPU68K)
   #ifndef TABLES_FULL
     #include "m68ki_cycles.h"
   #else
@@ -21,6 +21,10 @@ extern int vdp_68k_irq_ack(int int_level);
 
 #include "m68kconf.h"
 #include "m68kcpu.h"
+#if defined(CPU68K) && defined(__GNUC__)
+/* most of these handlers stay unused: the assembly runs their opcodes */
+#pragma GCC diagnostic ignored "-Wunused-function"
+#endif
 #include "m68kops.h"
 //#include "gwenesis_savestate.h"
 
@@ -28,7 +32,9 @@ extern int vdp_68k_irq_ack(int int_level);
 /* ================================= DATA ================================= */
 /* ======================================================================== */
 
-#ifdef BUILD_TABLES
+#ifdef CPU68K
+void (**m68ki_instruction_jump_table)(void);   /* (here the memory for cpu68k's) */
+#elif defined(BUILD_TABLES)
 unsigned char *m68ki_cycles;
 #endif
 
@@ -223,6 +229,7 @@ void m68k_set_irq(unsigned int int_level)
 #endif
 }
 
+#ifndef CPU68K
 /* IRQ latency (Fatal Rewind, Sesame's Street Counting Cafe)*/
 void m68k_set_irq_delay(unsigned int int_level)
 {
@@ -258,7 +265,11 @@ void m68k_set_irq_delay(unsigned int int_level)
   /* Check interrupt mask to process IRQ  */
   m68ki_check_interrupts(); /* Level triggered (IRQ) */
 }
+#endif
 
+#ifdef CPU68K
+#include "cpu68k.h"
+#endif
 #include "neo_idle.h"
 #if NEO_IDLE_SKIP
 /* the armed idle loop's head reached (src/porting/neo_idle.c): the first
@@ -295,10 +306,24 @@ static void neo_idle_hit(void)
 }
 #endif
 
+#if NEO_IDLE_SKIP && defined(CPU68K)
+/* from the assembly: a taken branch went to the armed head (its passes end
+ * in one, so this sees every head the test in m68k_run below would, but a
+ * first one entered from above, which only delays the skip by a pass) */
+void cpu68k_idle(void)
+{
+  if (REG_PC == neo_idle_head && m68k.cycles < m68k.cycle_end)
+    neo_idle_hit();
+  cpu68k_idle_update();
+}
+#endif
+
 #ifdef HOST_BUILD
 /* NEO_PCHIST=1 (host): 68000 cycles spent at each PC, printed at exit by
  * neo_pchist_dump (src/porting/neo_rec.c) */
 unsigned int *neo_pchist;
+/* NEO_OPHIST=FILE (host): how often each opcode ran (neo_ophist_dump) */
+unsigned int *neo_ophist;
 #endif
 
 /* the PC-fetch page cache (m68kcpu.h) */
@@ -328,6 +353,13 @@ unsigned int m68k_fetch16_miss(unsigned int address)
 unsigned int neo_m68k_icount;
 #endif
 
+#ifdef CPU68K
+void m68k_run(unsigned int cycles)
+{
+  m68k_fetch_invalidate();
+  cpu68k_run(cycles);
+}
+#else
 void m68k_run(unsigned int cycles) 
 {
 #ifdef NEO_PROF
@@ -407,6 +439,8 @@ void m68k_run(unsigned int cycles)
 #ifdef HOST_BUILD
     if (neo_pchist)
       neo_pchist[hist_pc & 0xffffff] += m68k.cycles - hist_c0;
+    if (neo_ophist)
+      neo_ophist[REG_IR & 0xffff]++;
 #endif
 
     /* Trace m68k_exception, if necessary */
@@ -416,10 +450,11 @@ void m68k_run(unsigned int cycles)
   neo_m68k_icount += icount;
 #endif
 }
+#endif /* CPU68K */
 
 int m68k_cycles(void)
 {
-  return CYC_INSTRUCTION[REG_IR];
+  return CYC_INSTRUCTION_IR;
 }
 
 int m68k_cycles_run(void)
@@ -434,7 +469,17 @@ int m68k_cycles_master(void)
 
 void m68k_init(void)
 {
-#ifdef BUILD_TABLES
+#ifdef CPU68K
+  extern int neo_m68k_prepare_jump_table(void);   /* ... and cpu68k_init() */
+  static uint emulation_initialized = 0;
+
+  if(!emulation_initialized)
+  {
+    if (!neo_m68k_prepare_jump_table())
+      printf("FATAL: m68k jump table alloc failed\n");
+    emulation_initialized = 1;
+  }
+#elif defined(BUILD_TABLES)
   extern int neo_m68k_prepare_jump_table(void);
   static uint emulation_initialized = 0;
 
@@ -560,6 +605,34 @@ void gwenesis_m68k_load_state(FILE *file, int ss_version) {
   fread((unsigned char *)&m68k.int_level, 4, 1, file);
   fread((unsigned char *)&m68k.stopped, 4, 1, file);
 }
+
+#ifdef CPU68K
+/* ======================================================================== */
+/* ================ Musashi's handlers for the Thumb-2 core =============== */
+/* ======================================================================== */
+
+/* cpu68k_fallback.h (src/cpu68k/gen68k.py): Musashi's handler and the cycles
+ * of every group of opcodes the assembly does not run itself (DIV, ABCD, the
+ * status register, traps, illegal ones...). */
+typedef struct { void (*fn)(void); unsigned short cyc; } cpu68k_fb_t;
+#include "cpu68k_fallback.h"
+
+unsigned int cpu68k_fallbacks;
+unsigned int cpu68k_cur_cyc;
+
+void cpu68k_fallback(unsigned int op, unsigned int idx)
+{
+  cpu68k_fallbacks++;
+  REG_IR = op;
+  cpu68k_cur_cyc = cpu68k_fb[idx].cyc;
+  cpu68k_fb[idx].fn();
+  USE_CYCLES(cpu68k_fb[idx].cyc);
+  /* STOP, or a status register that lets an interrupt in: end the
+   * assembly's run (cpu68k_run() goes on) */
+  if (CPU_STOPPED || CPU_INT_LEVEL > FLAG_INT_MASK)
+    m68k.cycle_end = m68k.cycles;
+}
+#endif
 
 /* ======================================================================== */
 /* ============================== END OF FILE ============================= */

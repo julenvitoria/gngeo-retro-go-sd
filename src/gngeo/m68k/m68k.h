@@ -399,6 +399,13 @@ typedef struct
   void (*reset_instr_callback)(void);               /* Called when a RESET instruction is encountered */
   int  (*tas_instr_callback)(void);                 /* Called when a TAS instruction is encountered, allows / disallows writeback */
   void (*set_fc_callback)(unsigned int new_fc);     /* Called when the CPU function code changes */
+
+#ifdef CPU68K
+  /* The Thumb-2 core (src/cpu68k) */
+  unsigned long asm_pc_bias;  /* host address of the PC = 68000 PC + this */
+  void *asm_maps;             /* its page maps, uintptr_t [3][256] (read, write, fetch) */
+  unsigned long asm_idle;     /* host address of the armed wait loop's head; odd: none */
+#endif
 } m68ki_cpu_core;
 
 /* CPU cores — storage via dtc_calloc in cpu_68k_init (device DTCM / host heap). */
