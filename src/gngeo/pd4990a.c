@@ -29,7 +29,7 @@ struct pd4990a_s pd4990a =
   1		/* weekday BCD */
 };
 
-static Uint32 shiftlo,shifthi;
+static Uint64 shiftreg;		/* the last 52 bits in: 48 of data, then 4 of command */
 static int retraces = 0;		/* 12 MHz cycles into the current second */
 static int testwaits = 0;
 static int maxwaits = 1;
@@ -108,8 +108,7 @@ void pd4990a_init(void) {
     testbit = 0;		/* Pulses a bit in order to simulate */
     reading=0;
     writing=0;
-    shiftlo=0;
-    shifthi=0;
+    shiftreg=0;
     /* test output */
     outputbit = 0;
     bitno = 0;
@@ -257,17 +256,17 @@ static void pd4990a_readbit(void)
 
 static void pd4990a_resetbitstream(void)
 {
-  shiftlo=0;
-  shifthi=0;
+  shiftreg=0;
   bitno=0;
 }
 
+/* However many bits come before a command, only the last ones count, as in
+ * the chip. In AES mode the BIOS clocks hundreds of them: placing each one by
+ * bitno shifted past the end of the word, which on ARM gives 0 (x86 wraps
+ * around), so the command was lost there and the date read as zeros. */
 static void pd4990a_writebit(Uint8 bit)
 {
-  if(bitno<=31)	/*low part */
-    shiftlo|=bit<<bitno;
-  else	/*high part */
-    shifthi|=bit<<(bitno-32);
+  shiftreg=(shiftreg>>1)|((Uint64)bit<<51);
 }
 
 static void pd4990a_nextbit(void)
@@ -285,23 +284,18 @@ static void pd4990a_nextbit(void)
 
 static Uint8 pd4990a_getcommand(void)
 {
-  /*Warning: problems if the 4 bits are in different */
-  /*parts, It's very strange that this case could happen. */
-  if(bitno<=31)
-    return shiftlo>>(bitno-4);
-  else
-    return shifthi>>(bitno-32-4);
+  return bitno<4 ? 0 : (shiftreg>>48)&0x0f;
 }
 
 static void pd4990a_update_date(void)
 {
-  pd4990a.seconds=(shiftlo>>0 )&0xff;
-  pd4990a.minutes=(shiftlo>>8 )&0xff;
-  pd4990a.hours  =(shiftlo>>16)&0xff;
-  pd4990a.days   =(shiftlo>>24)&0xff;
-  pd4990a.weekday=(shifthi>>0 )&0x0f;
-  pd4990a.month  =(shifthi>>4 )&0x0f;
-  pd4990a.year   =(shifthi>>8 )&0xff;
+  pd4990a.seconds=(shiftreg>>0 )&0xff;
+  pd4990a.minutes=(shiftreg>>8 )&0xff;
+  pd4990a.hours  =(shiftreg>>16)&0xff;
+  pd4990a.days   =(shiftreg>>24)&0xff;
+  pd4990a.weekday=(shiftreg>>32)&0x0f;
+  pd4990a.month  =(shiftreg>>36)&0x0f;
+  pd4990a.year   =(shiftreg>>40)&0xff;
 }
 
 static void pd4990a_process_command(void)
@@ -312,8 +306,7 @@ static void pd4990a_process_command(void)
       bitno=0;
       if(reading)
 	pd4990a_readbit();	/*prepare first bit */
-      shiftlo=0;
-      shifthi=0;
+      shiftreg=0;
       break;
     case 0x2:
       writing=0;	/*store register to current date */
