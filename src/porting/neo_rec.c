@@ -329,11 +329,12 @@ static uint32_t cpu_hash(void)
         h = fnv(m68k.dar, sizeof(m68k.dar), h);
         h = fnv(&m68k.pc, sizeof(m68k.pc), h);
         h = fnv(m68k.sp, sizeof(m68k.sp), h);
-        h = fnv(&m68k.x_flag, sizeof(m68k.x_flag), h);
-        h = fnv(&m68k.n_flag, sizeof(m68k.n_flag), h);
-        h = fnv(&m68k.not_z_flag, sizeof(m68k.not_z_flag), h);
-        h = fnv(&m68k.v_flag, sizeof(m68k.v_flag), h);
-        h = fnv(&m68k.c_flag, sizeof(m68k.c_flag), h);
+        /* the flags as the 68000 has them, not as the core in use keeps
+         * them (Musashi and the Thumb-2 core must log the same lines) */
+        uint32_t f = ((m68k.x_flag & 0x100) ? 0x10u : 0u) | ((m68k.n_flag & 0x80) ? 8u : 0u) |
+                     (m68k.not_z_flag ? 0u : 4u) | ((m68k.v_flag & 0x80) ? 2u : 0u) |
+                     ((m68k.c_flag & 0x100) ? 1u : 0u);
+        h = fnv(&f, sizeof f, h);
         h = fnv(&m68k.int_mask, sizeof(m68k.int_mask), h);
     }
     h = fnv(z80_stateData(), z80_stateDataSize, h);
